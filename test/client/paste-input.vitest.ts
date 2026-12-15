@@ -171,3 +171,134 @@ for (const move of ['focus', 'screen', 'hold'] as const) {
     assert.deepEqual(inputs, [])
   })
 }
+
+test('empty bracketed pastes request clipboard intake once without changing the draft', async () => {
+  const vt = new VirtualTerminal(80, 24)
+  let probes = 0
+  const app = new TuiApp(vt, {
+    onSubmit: () => {}, onExit: () => {}, onClipboardPaste: () => { probes += 1 },
+  })
+  app.start()
+  startedApps.add(app)
+  await vt.waitForRender()
+
+  vt.sendInput('\x1b[200~\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(probes, 1)
+  assert.equal(app.getDraft(), '')
+
+  vt.sendInput('\x1b[200~')
+  await vt.waitForRender()
+  assert.equal(probes, 1)
+  vt.sendInput('\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(probes, 2)
+  assert.equal(app.getDraft(), '')
+
+  vt.sendInput('\x1b[200~\x1b[201~tail')
+  await vt.waitForRender()
+  assert.equal(probes, 3)
+  assert.equal(app.getDraft(), 'tail')
+})
+
+test('text pastes and shell-prefix normalization never request clipboard image intake', async () => {
+  const vt = new VirtualTerminal(80, 24)
+  let probes = 0
+  const app = new TuiApp(vt, {
+    onSubmit: () => {}, onExit: () => {}, onClipboardPaste: () => { probes += 1 },
+  })
+  app.start()
+  startedApps.add(app)
+  await vt.waitForRender()
+
+  vt.sendInput('\x1b[200~ordinary text\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(app.getDraft(), 'ordinary text')
+  assert.equal(probes, 0)
+
+  app.setDraft('')
+  vt.sendInput('\x1b[200~!\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(app.inputModeForTest(), 'shell-context')
+  assert.equal(probes, 0)
+})
+
+test('ctrl+v always requests clipboard intake and kitty super+v does so only on macOS', async () => {
+  const vt = new VirtualTerminal(80, 24)
+  let probes = 0
+  const app = new TuiApp(vt, {
+    onSubmit: () => {}, onExit: () => {}, onClipboardPaste: () => { probes += 1 },
+  })
+  app.start()
+  startedApps.add(app)
+  await vt.waitForRender()
+
+  vt.sendInput('\x16')
+  await vt.waitForRender()
+  assert.equal(probes, 1)
+  vt.sendInput('\x1b[118;9u')
+  await vt.waitForRender()
+  if (process.platform === 'darwin') {
+    assert.equal(probes, 2)
+    assert.equal(app.getDraft(), '')
+  } else {
+    assert.equal(probes, 1)
+  }
+})
+
+test('empty terminal pastes are inert in shell mode, in the viewer, and while submission holds the composer', async () => {
+  const vt = new VirtualTerminal(80, 24)
+  let probes = 0
+  const app = new TuiApp(vt, {
+    onSubmit: () => {}, onExit: () => {}, onClipboardPaste: () => { probes += 1 },
+  })
+  app.start()
+  startedApps.add(app)
+  await vt.waitForRender()
+
+  vt.sendInput('!')
+  await vt.waitForRender()
+  assert.equal(app.inputModeForTest(), 'shell-context')
+  vt.sendInput('\x1b[200~\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(probes, 0)
+
+  vt.sendInput('\x03')
+  await vt.waitForRender()
+  assert.equal(app.inputModeForTest(), 'prompt')
+  app.setViewerMode({
+    parentSessionId: 'session-main',
+    childSessionId: 'session-child',
+    label: 'child',
+    mode: 'continuable',
+    activity: 'inactive',
+  })
+  await vt.waitForRender()
+  vt.sendInput('\x1b[200~\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(probes, 0)
+
+  app.setViewerMode(undefined)
+  app.holdSubmission('empty-paste-held')
+  await vt.waitForRender()
+  vt.sendInput('\x1b[200~\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(probes, 0)
+  app.settleSubmission('empty-paste-held', 'not-accepted')
+  await vt.waitForRender()
+  vt.sendInput('\x1b[200~\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(probes, 1)
+})
+
+test('empty terminal paste without a clipboard handler stays a no-op', async () => {
+  const vt = new VirtualTerminal(80, 24)
+  const app = new TuiApp(vt, { onSubmit: () => {}, onExit: () => {} })
+  app.start()
+  startedApps.add(app)
+  await vt.waitForRender()
+
+  vt.sendInput('\x1b[200~\x1b[201~')
+  await vt.waitForRender()
+  assert.equal(app.getDraft(), '')
+})

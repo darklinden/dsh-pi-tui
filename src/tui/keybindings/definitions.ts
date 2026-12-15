@@ -12,7 +12,46 @@
  * @module @xmoon76/dsh-pi-tui/tui/keybindings/definitions
  */
 
+import type { KeyId } from '@xmoon76/pi-tui'
 import type { AppKeybindingDefinition, AppKeybindingId } from './types.ts'
+
+export interface ClipboardPasteKey {
+  readonly key: string
+  readonly ctrl: boolean
+  readonly alt: boolean
+  readonly shift: boolean
+  readonly super: boolean
+}
+
+export function clipboardPasteChords(platform: NodeJS.Platform = process.platform): readonly ClipboardPasteKey[] {
+  const ctrlV: ClipboardPasteKey = { key: 'v', ctrl: true, alt: false, shift: false, super: false }
+  if (platform !== 'darwin') return [ctrlV]
+  return [ctrlV, { key: 'v', ctrl: false, alt: false, shift: false, super: true }]
+}
+
+export function clipboardPasteKeyIds(platform: NodeJS.Platform = process.platform): readonly KeyId[] {
+  return clipboardPasteChords(platform).map(chord => {
+    const modifiers: string[] = []
+    if (chord.ctrl) modifiers.push('ctrl')
+    if (chord.shift) modifiers.push('shift')
+    if (chord.alt) modifiers.push('alt')
+    if (chord.super) modifiers.push('super')
+    modifiers.push(chord.key)
+    return modifiers.join('+') as KeyId
+  })
+}
+
+export function matchesClipboardPasteChord(
+  key: ClipboardPasteKey,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return clipboardPasteChords(platform).some(chord =>
+    chord.key === key.key
+    && chord.ctrl === key.ctrl
+    && chord.alt === key.alt
+    && chord.shift === key.shift
+    && chord.super === key.super)
+}
 
 /**
  * The full action table. `configurable: false` marks actions whose keys
@@ -226,7 +265,7 @@ export const APP_KEYBINDINGS: Record<AppKeybindingId, AppKeybindingDefinition> =
   },
   'app.clipboard.pasteMedia': {
     id: 'app.clipboard.pasteMedia',
-    defaultKeys: ['ctrl+v'],
+    defaultKeys: clipboardPasteKeyIds(),
     description: 'Paste media from the clipboard',
     category: 'Editor',
     scope: 'editor',

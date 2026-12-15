@@ -42,7 +42,7 @@ import { describeKey, type NormalizedKey, type TuiAction, type TuiKeybindingCont
 import type { KeyId } from '@xmoon76/pi-tui'
 import { canonicalizeKeyId, isEditorOwnedKeyId, isRuntimeBindableKeyId, isTextProducingKeyId, isValidKeyId } from '../../tui/keybindings/key-identity.ts'
 import { isTerminalAmbiguousKeyId } from '../../tui/keybindings/config.ts'
-import { PROTECTED_HOST_ACTIONS } from '../../tui/keybindings/definitions.ts'
+import { PROTECTED_HOST_ACTIONS, clipboardPasteChords } from '../../tui/keybindings/definitions.ts'
 
 export { PROTECTED_HOST_ACTIONS }
 
@@ -96,7 +96,7 @@ interface BindingRecord {
  * reject plugin registrations on the host's DEFAULT lifecycle keys
  * (default keyboard exit confirmation, Ctrl+S steer-all, Ctrl+F search,
  * Ctrl+O expand, Ctrl+T
- * todo, Ctrl+G external editor, Ctrl+R history search, Ctrl+V clipboard,
+ * todo, Ctrl+G external editor, Ctrl+R history search, Ctrl+V clipboard (plus Super+V on macOS),
  * Ctrl+Enter accelerated submit (the busy-Enter opposite), Enter submit, Esc cancel, Shift+Tab permission,
  * Alt+Up recall-all, Alt+T thinking, Alt+K dismiss, Ctrl+End jump latest).
  * When a NEW default
@@ -114,7 +114,7 @@ export const RESERVED_HOST_KEYS: readonly NormalizedKey[] = [
   { key: 't', ctrl: true, alt: false, shift: false, super: false },     // Ctrl+T todo panel
   { key: 'g', ctrl: true, alt: false, shift: false, super: false },     // Ctrl+G external editor
   { key: 'r', ctrl: true, alt: false, shift: false, super: false },     // Ctrl+R input-history search
-  { key: 'v', ctrl: true, alt: false, shift: false, super: false },     // Ctrl+V clipboard image intake
+  ...clipboardPasteChords(),
   // Ctrl+J is deliberately NOT reserved: legacy terminals send it as LF,
   // which the editor treats as Enter, so the chord was unreliable in
   // practice — Task Quick is reached via conditional ↓ at the prompt editor's

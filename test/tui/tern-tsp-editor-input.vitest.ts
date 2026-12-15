@@ -1238,6 +1238,49 @@ test('Ctrl+V forwards the media intent exactly once and leaves the draft untouch
   }
 })
 
+test('an empty bracketed paste forwards the media intent exactly once and leaves the draft untouched', async () => {
+  const harness = await mountPane()
+  try {
+    harness.tern.input.type('\u001b[200~\u001b[201~')
+    await waitUntil('empty paste media intent delivered', () => harness.pasteMedia() === 1)
+    await settle()
+    assert.equal(harness.pasteMedia(), 1)
+    assert.equal(lastEditorProps(harness.frames())?.text, '')
+    assert.equal(harness.pastedPaths().length, 0)
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('kitty super+v forwards the media intent only on macOS', async () => {
+  const harness = await mountPane()
+  try {
+    harness.tern.input.type('\u001b[118;9u')
+    await settle()
+    assert.equal(harness.pasteMedia(), process.platform === 'darwin' ? 1 : 0)
+    if (process.platform === 'darwin') assert.equal(lastEditorProps(harness.frames())?.text, '')
+  } finally {
+    await harness.dispose()
+  }
+})
+
+test('an empty bracketed paste is consumed while submission holds the composer', async () => {
+  const harness = await mountPane()
+  try {
+    harness.renderer.composer.holdSubmission?.('attempt-empty-paste')
+    harness.tern.input.type('\u001b[200~\u001b[201~')
+    await settle()
+    assert.equal(harness.pasteMedia(), 0)
+    assert.equal(harness.renderer.composer.getDraft(), '')
+    harness.renderer.composer.settleSubmission?.('attempt-empty-paste', 'not-accepted')
+    harness.tern.input.type('\u001b[200~\u001b[201~')
+    await waitUntil('empty paste accepted after the hold', () => harness.pasteMedia() === 1)
+    assert.equal(harness.pasteMedia(), 1)
+  } finally {
+    await harness.dispose()
+  }
+})
+
 test('a bracketed paste of command-looking text never becomes a media intent', async () => {
   const harness = await mountPane()
   try {
@@ -1269,7 +1312,7 @@ test('a modal seat consumes clipboard and bracketed path paste without forwardin
   try {
     await waitUntil('question presented', () => harness.tern.output.text().includes('Proceed?'))
     assert.equal(harness.pasteMedia(), 0, 'opening the form forwarded no paste')
-    harness.tern.input.type('\x16\u001b[200~/tmp/shot.png \u001b[201~')
+    harness.tern.input.type('\x16\u001b[200~/tmp/shot.png \u001b[201~\u001b[200~\u001b[201~')
     // reason: blocked modal input has no acknowledgement; observe absence of both paste routes.
     await settle()
     assert.equal(harness.pasteMedia(), 0, 'modal blocks clipboard probing')
@@ -1312,7 +1355,7 @@ test('clipboard and bracketed path paste during hydration are dropped, not repla
     await settle()
     assert.equal(harness.pasteMedia(), 0, 'the hydration window starts with no paste')
 
-    harness.tern.input.type('\x16\u001b[200~/tmp/shot.png \u001b[201~')
+    harness.tern.input.type('\x16\u001b[200~/tmp/shot.png \u001b[201~\u001b[200~\u001b[201~')
     // reason: hydration-blocked input has no acknowledgement; observe absence before lifting the fence.
     await settle()
     assert.equal(harness.pasteMedia(), 0,

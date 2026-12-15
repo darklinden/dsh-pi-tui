@@ -491,8 +491,9 @@ export function createApplicationEvents(deps: ApplicationEventsDeps): Applicatio
     // that span.
     onTerminalPastedPath: (receipt) => deps.pastedImageIntake.accept(receipt),
     // Ctrl+V (plan M3): probe the clipboard ONCE per paste — an image lands as
-    // a draft placeholder, plain text as an editor insert, unsupported/empty
-    // silently (a text paste must never error).
+    // a draft placeholder, plain text as an editor insert, an unavailable
+    // reader silently, an empty clipboard as an informational no-image notice,
+    // and unsupported or invalid image representations as errors.
     //
     // Image UX PR3-A: every intent is queued on the ONE per-instance FIFO tail
     // and commits into the composer it captured. The intent capture below is
@@ -524,10 +525,8 @@ export function createApplicationEvents(deps: ApplicationEventsDeps): Applicatio
         const result = await deps.client.readClipboardImage()
         if (!current()) return
         if (result.kind === 'text') {
-          // An empty clipboard is not an error: nothing is inserted, nothing is
-          // announced. Text goes in at the CURRENT caret — the probe took real
-          // time and the user may have typed or moved meanwhile.
           if (result.text !== '') composer.insertIntoEditor(result.text)
+          else composer.notify('No image on the clipboard.', 'info')
           return
         }
         if (result.kind === 'unsupported') return

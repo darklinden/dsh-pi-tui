@@ -69,6 +69,7 @@ import type { SurfaceDraftImageOccurrence, SurfaceImageBinding } from '../../app
 import type { DraftImage } from '../../client/media/image/types.ts'
 import type { ImageAttachmentRefLike } from '../../domain/media/types.ts'
 import { TSP_CONTINUED_INSPECTION_LABEL, TSP_SEARCH_CHORD, TSP_VISUAL_CHORDS, TSP_VISUAL_COPY_LABEL, TSP_VISUAL_SELECT_LABEL, formatKeyId, matchesKeyId } from '../keybindings/hints.ts'
+import { matchesClipboardPasteChord } from '../keybindings/definitions.ts'
 import { createTspComposer, type TspComposer, type TspComposerEdit, type TspComposerState } from './editor.ts'
 import { createTspInputCompletion, type TspInputCompletion } from './input-completion.ts'
 import { createTspHistorySearch, TSP_HISTORY_SEARCH_UNAVAILABLE, type TspHistorySearchSeat } from './history-search.ts'
@@ -5852,17 +5853,16 @@ export function mountTspRenderer(session: Session, options: TspRendererOptions):
       dismissOwedFrame()
       return false
     }
-    // PR4: the paste-media gesture. The SDK decodes Ctrl+V as the formal
-    // `Key` fields (`name === 'v'`, lowercase, `ctrl === true`) — a bracketed
-    // paste arrives separately as `name === 'paste'` and stays the composer's
-    // atomic text edit below. The renderer reads NOTHING itself: the one
-    // application callback owns the OS probe, the FIFO and the draft write, so
-    // this branch is exactly one forwarded intent.
-    if (key.name === 'v' && key.ctrl === true && key.alt !== true && key.meta !== true && key.shift !== true) {
+    const clipboardPasteKey = {
+      key: key.name,
+      ctrl: key.ctrl === true,
+      alt: key.alt === true,
+      shift: key.shift === true,
+      super: key.meta === true,
+    }
+    if (matchesClipboardPasteChord(clipboardPasteKey) || (key.name === 'paste' && (key.text ?? '') === '')) {
       handlers.noteUserInput()
       handlers.pasteMedia()
-      // The application owns the OS probe and may legitimately write nothing
-      // (no image on the clipboard), so this branch cannot assume a frame.
       dismissOwedFrame()
       return false
     }

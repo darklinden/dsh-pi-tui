@@ -554,9 +554,11 @@ store.
 
 #### The paste intent
 
-`Ctrl+V` on the TSP surface forwards ONE application intent — the existing
-clipboard-paste entry that owns the OS probe FIFO, the image limits and the
-draft write. The renderer never probes the clipboard and owns no media queue. A
+The TSP paste-media shortcut (`Ctrl+V` everywhere, additionally `Super+V` on
+macOS) forwards ONE application intent — the existing clipboard-paste entry
+that owns the OS probe FIFO, the image limits and the draft write. An empty
+bracketed paste in the ordinary composer forwards that same intent once. The
+renderer never probes the clipboard and owns no media queue. A non-empty
 bracketed text paste remains the editor's atomic text edit and is a different
 key; when its complete body is one terminal-local image file path, the renderer
 additionally forwards ONE `pastedPath` receipt over the proven paste span to

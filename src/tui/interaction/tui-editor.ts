@@ -209,6 +209,7 @@ export class TuiEditor extends Editor {
    *  can register the paste's exact span against the CURRENT raw text. Shell
    *  modes and shell-mode normalization never fire it. */
   onBracketedPasteCommitted?: (commit: TuiEditorPasteCommit) => void
+  onEmptyBracketedPaste?: () => void
   /** The REAL editor state immediately before one input event mutates it.
    *  The host proves the input's exact splice from this anchor (never from a
    *  text-diff guess). Fired only for the OUTERMOST input event, so a residual
@@ -883,6 +884,7 @@ export class TuiEditor extends Editor {
     const beforeText = this.getText()
     const beforeCursor = flatCursorOffset(this.getLines(), this.getCursor())
     if (content !== '') super.handleInput(`\x1b[200~${content}\x1b[201~`)
+    else if (mode === 'prompt' && this.inputMode === 'prompt') this.onEmptyBracketedPaste?.()
     if (mode === 'prompt' && this.inputMode === 'prompt' && content !== '' && this.onBracketedPasteCommitted !== undefined) {
       // The fork's own insertion is the ONLY evidence this span may rest on:
       // the before/after document + caret prove exactly which bytes THIS paste

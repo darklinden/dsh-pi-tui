@@ -3,10 +3,11 @@
  *
  * The paste action probes the platform clipboard ONCE, then: an image
  * becomes a draft (placeholder into the editor); plain text keeps the
- * ordinary paste behavior; "clipboard has no image" is NOT an error (a
- * text Ctrl+V must never pop "No image found" — §20). The platform matrix
- * follows the plan: Wayland `wl-paste`, X11 `xclip`, WSL/macOS/Windows
- * PowerShell+AppKit PNG round-trips, graceful unsupported elsewhere.
+ * ordinary paste behavior. An empty clipboard is reported separately as an
+ * informational no-image notice; unsupported or invalid image representations
+ * remain errors. The platform matrix follows the plan: Wayland `wl-paste`,
+ * X11 `xclip`, WSL/macOS/Windows PowerShell+AppKit PNG round-trips, graceful
+ * unsupported elsewhere.
  *
  * This is the ONE clipboard-read owner for BOTH text and image payloads: it
  * is NOT image-specific, so it must not live under `client/media/image/**`
@@ -144,10 +145,10 @@ const SUPPORTED_CLIPBOARD_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'
 
 /** The fixed, actionable message for advertised bytes that do not parse. */
 const INVALID_IMAGE_MESSAGE = 'Clipboard image data is invalid or unsupported. Supported: PNG, JPEG, WebP, GIF.'
+const MACOS_INVALID_IMAGE_MESSAGE = 'Clipboard image data is invalid or could not be decoded.'
 
-/** The fixed message for an advertised image whose format this build cannot
- * request (TIFF/SVG/HEIC, ...). */
 const UNSUPPORTED_IMAGE_FORMAT_MESSAGE = 'Clipboard image format is unsupported. Supported: PNG, JPEG, WebP, GIF.'
+const MACOS_UNSUPPORTED_IMAGE_FORMAT_MESSAGE = 'Clipboard image format is unsupported. Supported on macOS: PNG, TIFF.'
 
 /** The fixed message for an advertised image whose payload was empty. */
 const NO_IMAGE_DATA_MESSAGE = 'Clipboard advertised an image but no image data could be read.'
@@ -158,7 +159,7 @@ const NO_IMAGE_DATA_MESSAGE = 'Clipboard advertised an image but no image data c
 const IMAGE_WRITE_FAILURE_MESSAGE = 'Failed to write the clipboard image to a temporary file.'
 const IMAGE_READ_FAILURE_MESSAGE = 'Failed to read the clipboard image from the temporary file.'
 
-/** The AppleScript sentinel for "PNG data existed but the temp write failed". */
+/** The AppleScript sentinel for "image data existed but the temp write failed". */
 const WRITE_FAILED_SENTINEL = 'write-failed'
 
 /** Wait-free bounded run helper for clipboard commands. ANY non-zero exit is a
@@ -183,9 +184,9 @@ async function runWithTimeout(
  * never an empty text clipboard — the silent `text: ''` conversion made Ctrl+V
  * look like a no-op.
  */
-function imageFromBytes(bytes: Uint8Array): ClipboardReadResult {
+function imageFromBytes(bytes: Uint8Array, invalidMessage = INVALID_IMAGE_MESSAGE): ClipboardReadResult {
   const meta = parseImageMetadata(bytes)
-  if (meta === undefined) throw new ClipboardImageError(INVALID_IMAGE_MESSAGE)
+  if (meta === undefined) throw new ClipboardImageError(invalidMessage)
   return { kind: 'image', bytes, mediaType: meta.mediaType, width: meta.width, height: meta.height }
 }
 
@@ -241,27 +242,71 @@ async function x11Probe(run: RunCommand): Promise<ClipboardReadResult> {
   return advertisedImageFailure(advertised)
 }
 
-/** The AppleScript sentinel for "the pasteboard holds an image this build
- * cannot request (TIFF)" — distinct from "no image at all". */
-const TIFF_ONLY_SENTINEL = 'unsupported-image'
+const UNSUPPORTED_IMAGE_SENTINEL = 'unsupported-image'
+const INVALID_IMAGE_SENTINEL = 'invalid-image'
+const NO_IMAGE_DATA_SENTINEL = 'no-image-data'
 
-/** macOS: AppKit NSPasteboard PNG → temp file. The script reports its own
- * outcome so every confirmed-image failure is distinguishable: a TIFF-only
- * pasteboard is an unsupported format, a failed temp write is a write failure,
- * and PNG data with no temp file afterwards is a read failure — none of them
- * may degrade into the plain-text fallback (a silent empty-text paste). No
- * TIFF transcoding and no second OS probe process. */
 async function macosProbe(run: RunCommand): Promise<ClipboardReadResult> {
   const file = join(tmpdir(), `dsh-clipboard-${randomUUID()}.png`)
   const osascript = [
     'use framework "AppKit"',
+    'use framework "UniformTypeIdentifiers"',
     `set thePasteboard to current application's NSPasteboard's generalPasteboard()`,
-    `set theData to thePasteboard's dataForType:(current application's NSPasteboardTypePNG)`,
-    'if theData is missing value then',
-    `  set theTypes to thePasteboard's types()`,
-    `  if (theTypes's containsObject:(current application's NSPasteboardTypeTIFF)) then return "${TIFF_ONLY_SENTINEL}"`,
+    'set theTypes to thePasteboard\'s types()',
+    'set hasPNG to theTypes\'s containsObject:(current application\'s NSPasteboardTypePNG)',
+    'set hasTIFF to theTypes\'s containsObject:(current application\'s NSPasteboardTypeTIFF)',
+    'if (not hasPNG) and (not hasTIFF) then',
+    '  set imageType to current application\'s UTType\'s typeWithIdentifier:"public.image"',
+    '  repeat with anIdentifier in theTypes',
+    '    set theType to current application\'s UTType\'s typeWithIdentifier:(anIdentifier as text)',
+    '    if theType is not missing value then',
+    '      if (theType\'s conformsToType:imageType) as boolean then',
+    `        return "${UNSUPPORTED_IMAGE_SENTINEL}"`,
+    '      end if',
+    '    end if',
+    '  end repeat',
     '  return ""',
     'end if',
+    'set theData to missing value',
+    'set invalidImage to false',
+    'if hasPNG then',
+    '  set thePNG to thePasteboard\'s dataForType:(current application\'s NSPasteboardTypePNG)',
+    '  if thePNG is not missing value then',
+    '    if (thePNG\'s |length|() as integer) > 0 then',
+    '      set pngBitmap to current application\'s NSBitmapImageRep\'s imageRepWithData:thePNG',
+    '      if pngBitmap is not missing value then',
+    '        set theData to thePNG',
+    '      else',
+    '        set invalidImage to true',
+    '      end if',
+    '    end if',
+    '  end if',
+    'end if',
+    'if theData is missing value then',
+    '  set theTIFF to missing value',
+    '  if hasTIFF then set theTIFF to thePasteboard\'s dataForType:(current application\'s NSPasteboardTypeTIFF)',
+    '  if theTIFF is not missing value then',
+    '    if (theTIFF\'s |length|() as integer) > 0 then',
+    '      set theBitmap to current application\'s NSBitmapImageRep\'s imageRepWithData:theTIFF',
+    '      if theBitmap is not missing value then',
+    '        set convertedData to theBitmap\'s representationUsingType:(current application\'s NSBitmapImageFileTypePNG) |properties|:(missing value)',
+    '        if convertedData is not missing value then',
+    '          if (convertedData\'s |length|() as integer) > 0 then',
+    '            set theData to convertedData',
+    '          end if',
+    '        end if',
+    '      end if',
+    '      if theData is missing value then',
+    '        set invalidImage to true',
+    '      end if',
+    '    end if',
+    '  end if',
+    'end if',
+    'if theData is missing value then',
+    `  if invalidImage then return "${INVALID_IMAGE_SENTINEL}"`,
+    `  return "${NO_IMAGE_DATA_SENTINEL}"`,
+    'end if',
+    `if (theData's |length|() as integer) is 0 then return "${NO_IMAGE_DATA_SENTINEL}"`,
     `set theFile to POSIX file "${file}"`,
     "set writeOk to theData's writeToFile:theFile atomically:true",
     `if writeOk is false then return "${WRITE_FAILED_SENTINEL}"`,
@@ -271,8 +316,14 @@ async function macosProbe(run: RunCommand): Promise<ClipboardReadResult> {
     const result = await run('osascript', ['-e', osascript], { timeoutMs: 5000 })
     if (result.code !== 0) throw new ClipboardImageError(`osascript failed (exit ${result.code})`)
     const outcome = result.stdout.toString('utf8').trim()
-    if (outcome === TIFF_ONLY_SENTINEL) {
-      throw new ClipboardImageError(UNSUPPORTED_IMAGE_FORMAT_MESSAGE)
+    if (outcome === UNSUPPORTED_IMAGE_SENTINEL) {
+      throw new ClipboardImageError(MACOS_UNSUPPORTED_IMAGE_FORMAT_MESSAGE)
+    }
+    if (outcome === INVALID_IMAGE_SENTINEL) {
+      throw new ClipboardImageError(MACOS_INVALID_IMAGE_MESSAGE)
+    }
+    if (outcome === NO_IMAGE_DATA_SENTINEL) {
+      throw new ClipboardImageError(NO_IMAGE_DATA_MESSAGE)
     }
     if (outcome === WRITE_FAILED_SENTINEL) {
       throw new ClipboardImageError(IMAGE_WRITE_FAILURE_MESSAGE)
@@ -301,7 +352,7 @@ async function macosProbe(run: RunCommand): Promise<ClipboardReadResult> {
       // a confirmed image read failure, never "no image".
       throw new ClipboardImageError(IMAGE_READ_FAILURE_MESSAGE)
     }
-    return imageFromBytes(bytes)
+    return imageFromBytes(bytes, MACOS_INVALID_IMAGE_MESSAGE)
   } finally {
     rmSync(file, { force: true })
   }

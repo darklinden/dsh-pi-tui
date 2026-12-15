@@ -5726,6 +5726,7 @@ export class TuiApp {
       return true
     }
     this.editor.onBracketedPasteCommitted = (commit) => { this.acceptHostPastedText(commit) }
+    this.editor.onEmptyBracketedPaste = () => { this.acceptEmptyHostPaste() }
     this.editor.onInputStart = (state) => { this.pasteEditAnchor = { text: state.text, cursor: state.cursor } }
     this.editor.onInputEnd = () => { this.pasteEditAnchor = undefined }
     this.editor.onBeforeSubmitClear = (text) => this.draftImagePreviewReserve?.(text)
@@ -8594,10 +8595,7 @@ export class TuiApp {
         // PR2/F2: a held Composer owns its document — the intent is consumed
         // without probing the clipboard (no orphan DraftImageStore bytes, no
         // "attached" notice beside a document that refuses the placeholder).
-        if (this.composerHeld() || this.disposed || this.surfaceStopped) return true
-        if (this.events.onClipboardPaste === undefined) return false
-        this.events.onClipboardPaste()
-        return true
+        return this.requestClipboardPaste()
       },
       openTasks: () => {
         // B4-B: the on-demand Task Quick. The keymap composition's
@@ -18821,6 +18819,19 @@ export class TuiApp {
       replacePastedPath: (path, placeholder) => this.replacePastedPathSpan(id, path, placeholder),
     }
     this.events.onTerminalPastedPath?.(receipt)
+  }
+
+  private requestClipboardPaste(): boolean {
+    if (this.composerHeld() || this.disposed || this.surfaceStopped) return true
+    if (this.events.onClipboardPaste === undefined) return false
+    this.events.onClipboardPaste()
+    return true
+  }
+
+  private acceptEmptyHostPaste(): void {
+    if (this.disposed || this.surfaceStopped || this.viewerMode !== undefined) return
+    if (this.seatEditor().id !== 'host' || this.editor.getInputMode() !== 'prompt') return
+    this.requestClipboardPaste()
   }
 
   /**

@@ -7,8 +7,10 @@
  */
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { test } from 'vitest'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { testLifecycle } from '../support/temp-lifecycle.ts'
 import { commandOnPath, readClipboardImage, type ClipboardEnvironment, type RunCommand } from '../../src/client/clipboard/read.ts'
@@ -322,7 +324,7 @@ test('an image payload is classified by its MAGIC bytes, not by the advertised M
   if (result.kind === 'image') assert.equal(result.mediaType, 'image/jpeg', 'magic bytes win over the advertised label')
 })
 
-test('macOS: a PNG pasteboard still reads directly; a TIFF-only pasteboard rejects as unsupported', async () => {
+test('macOS: a PNG pasteboard still reads directly', async () => {
   const pngRun = (async (_command: string, args: readonly string[]) => {
     const script = args[1] ?? ''
     const match = /POSIX file "([^"]+)"/u.exec(script)
@@ -333,13 +335,61 @@ test('macOS: a PNG pasteboard still reads directly; a TIFF-only pasteboard rejec
   const image = await readClipboardImage(pngRun, envOf({ platform: 'darwin' }))
   assert.equal(image.kind, 'image', 'the AppKit PNG payload parses')
 
-  const sentinelCalls: string[] = []
+})
+
+test('macOS: a TIFF-only pasteboard is converted to PNG and read', async () => {
+  const calls: string[][] = []
   const tiffRun = (async (_command: string, args: readonly string[]) => {
-    sentinelCalls.push(args[1] ?? '')
-    return { stdout: Buffer.from('unsupported-image'), stderr: Buffer.alloc(0), code: 0 }
+    calls.push([...args])
+    const script = args[1] ?? ''
+    assert.match(script, /NSBitmapImageRep's imageRepWithData:theTIFF/u)
+    assert.match(script, /representationUsingType:\(current application's NSBitmapImageFileTypePNG\)/u)
+    const match = /POSIX file "([^"]+)"/u.exec(script)
+    if (match !== null) writeFileSync(match[1]!, pngBytes())
+    return { stdout: Buffer.from('ok'), stderr: Buffer.alloc(0), code: 0 }
   }) as unknown as RunCommand
-  await rejectsWith(readClipboardImage(tiffRun, envOf({ platform: 'darwin' })), UNSUPPORTED_FORMAT_MESSAGE)
-  assert.equal(sentinelCalls.length, 1, 'a TIFF sentinel never triggers the plain-text fallback')
+  const image = await readClipboardImage(tiffRun, envOf({ platform: 'darwin' }))
+  assert.equal(image.kind, 'image')
+  if (image.kind === 'image') {
+    assert.equal(image.mediaType, 'image/png')
+    assert.deepEqual(Buffer.from(image.bytes), pngBytes())
+  }
+  assert.equal(calls.length, 1, 'conversion and transfer use one native probe')
+})
+
+test('macOS: advertised unsupported image types and empty or corrupt supported data are distinguished', async () => {
+  const cases = [
+    ['unsupported-image', 'Clipboard image format is unsupported. Supported on macOS: PNG, TIFF.'],
+    ['invalid-image', 'Clipboard image data is invalid or could not be decoded.'],
+    ['no-image-data', NO_IMAGE_DATA_MESSAGE],
+  ] as const
+  for (const [outcome, message] of cases) {
+    const calls: string[][] = []
+    const run = (async (_command: string, args: readonly string[]) => {
+      calls.push([...args])
+      return { stdout: Buffer.from(outcome), stderr: Buffer.alloc(0), code: 0 }
+    }) as unknown as RunCommand
+    await rejectsWith(readClipboardImage(run, envOf({ platform: 'darwin' })), message)
+    assert.equal(calls.length, 1, `${outcome} never degrades to a text read`)
+  }
+})
+
+test('macOS: the generated native probe script classifies pasteboard types before reading data or text', async () => {
+  const calls: string[][] = []
+  const run = (async (_command: string, args: readonly string[]) => {
+    calls.push([...args])
+    return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), code: 0 }
+  }) as unknown as RunCommand
+  const result = await readClipboardImage(run, envOf({ platform: 'darwin' }))
+  assert.deepEqual(result, { kind: 'text', text: '' })
+  assert.equal(calls.length, 2)
+  const probe = calls[0]![1] ?? ''
+  assert.match(probe, /theTypes's containsObject:\(current application's NSPasteboardTypePNG\)/u)
+  assert.match(probe, /theTypes's containsObject:\(current application's NSPasteboardTypeTIFF\)/u)
+  assert.match(probe, /UTType's typeWithIdentifier:"public.image"/u)
+  assert.match(probe, /conformsToType:imageType/u)
+  assert.match(probe, /imageRepWithData:thePNG/u)
+  assert.match(probe, /imageRepWithData:theTIFF/u)
 })
 
 test('macOS: text-only fallback preserves Unicode and intentional trailing line breaks', async () => {
@@ -383,4 +433,172 @@ test('Windows: the GetImage script verifies the saved temp PNG exists (no silent
     return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), code: 3 }
   }) as unknown as RunCommand
   await rejectsWith(readClipboardImage(run, envOf({ platform: 'win32' })), 'powershell failed (exit 3)')
+})
+
+async function capturedMacosProbe(): Promise<string> {
+  let probe = ''
+  await readClipboardImage(async (_command, args) => {
+    if (probe === '') probe = args[1] ?? ''
+    return { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), code: 0 }
+  }, envOf({ platform: 'darwin' }))
+  assert.notEqual(probe, '')
+  return probe
+}
+
+function runOsa(script: string): string {
+  const result = spawnSync('osascript', ['-e', script], { encoding: 'utf8', timeout: 15000 })
+  assert.equal(result.error, undefined, String(result.error))
+  assert.equal(result.status, 0, result.stderr ?? '')
+  return (result.stdout ?? '').trim()
+}
+
+function namedProbe(probe: string, name: string, output?: string): string {
+  const script = probe.replace('generalPasteboard()', `pasteboardWithName:"${name}"`)
+  return output === undefined ? script : script.replace(/POSIX file "[^"]+"/, `POSIX file "${output}"`)
+}
+
+function seedTiff(name: string): void {
+  const outcome = runOsa([
+    'use framework "AppKit"',
+    `set pb to current application's NSPasteboard's pasteboardWithName:"${name}"`,
+    'set symbolImage to current application\'s NSImage\'s imageWithSystemSymbolName:"photo" accessibilityDescription:"probe"',
+    'if symbolImage is missing value then error "symbol unavailable"',
+    'set tiffData to symbolImage\'s TIFFRepresentation()',
+    'if tiffData is missing value then error "TIFF generation failed"',
+    'pb\'s clearContents()',
+    'if not ((pb\'s setData:tiffData forType:(current application\'s NSPasteboardTypeTIFF)) as boolean) then error "TIFF write failed"',
+    'return "seeded"',
+  ].join('\n'))
+  assert.equal(outcome, 'seeded')
+}
+
+test.skipIf(process.platform !== 'darwin')('native macOS probe converts a real TIFF-only pasteboard to a PNG file', async (t) => {
+  const root = testLifecycle({ after: t.onTestFinished }).tempDir('clipboard-native-tiff-')
+  const name = `dsh-test-${process.pid}-${randomUUID()}`
+  seedTiff(name)
+  const output = join(root, 'converted.png')
+  const outcome = runOsa(namedProbe(await capturedMacosProbe(), name, output))
+  assert.equal(outcome, 'ok')
+  const bytes = readFileSync(output)
+  assert.ok(bytes.length > 8)
+  assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+})
+
+test.skipIf(process.platform !== 'darwin')('native macOS probe prefers a published PNG over TIFF', async (t) => {
+  const root = testLifecycle({ after: t.onTestFinished }).tempDir('clipboard-native-priority-')
+  const source = join(root, 'source.png')
+  const output = join(root, 'picked.png')
+  const name = `dsh-test-${process.pid}-${randomUUID()}`
+  const outcome = runOsa([
+    'use framework "AppKit"',
+    `set pb to current application's NSPasteboard's pasteboardWithName:"${name}"`,
+    'set symbolImage to current application\'s NSImage\'s imageWithSystemSymbolName:"photo" accessibilityDescription:"probe"',
+    'if symbolImage is missing value then error "symbol unavailable"',
+    'set tiffData to symbolImage\'s TIFFRepresentation()',
+    'if tiffData is missing value then error "TIFF generation failed"',
+    'set bitmap to current application\'s NSBitmapImageRep\'s imageRepWithData:tiffData',
+    'if bitmap is missing value then error "TIFF decode failed"',
+    'set pngData to bitmap\'s representationUsingType:(current application\'s NSBitmapImageFileTypePNG) |properties|:(missing value)',
+    'if pngData is missing value then error "PNG encode failed"',
+    `set theFile to POSIX file "${source}"`,
+    "set writeOk to pngData's writeToFile:theFile atomically:true",
+    'if writeOk is false then error "PNG write failed"',
+    'pb\'s clearContents()',
+    'if not ((pb\'s setData:pngData forType:(current application\'s NSPasteboardTypePNG)) as boolean) then error "PNG write failed"',
+    'if not ((pb\'s setData:tiffData forType:(current application\'s NSPasteboardTypeTIFF)) as boolean) then error "TIFF write failed"',
+    'return "seeded"',
+  ].join('\n'))
+  assert.equal(outcome, 'seeded')
+  const expected = readFileSync(source)
+  assert.equal(runOsa(namedProbe(await capturedMacosProbe(), name, output)), 'ok')
+  assert.deepEqual(readFileSync(output), expected)
+})
+
+test.skipIf(process.platform !== 'darwin')('native macOS probe falls back to TIFF when a published PNG is empty or corrupt', async (t) => {
+  const root = testLifecycle({ after: t.onTestFinished }).tempDir('clipboard-native-png-fallback-')
+  const probe = await capturedMacosProbe()
+  for (const label of ['empty', 'corrupt'] as const) {
+    const name = `dsh-test-${process.pid}-${randomUUID()}`
+    if (label === 'empty') {
+      assert.equal(runOsa([
+        'use framework "AppKit"',
+        `set pb to current application's NSPasteboard's pasteboardWithName:"${name}"`,
+        'set symbolImage to current application\'s NSImage\'s imageWithSystemSymbolName:"photo" accessibilityDescription:"probe"',
+        'if symbolImage is missing value then error "symbol unavailable"',
+        'set tiffData to symbolImage\'s TIFFRepresentation()',
+        'if tiffData is missing value then error "TIFF generation failed"',
+        'pb\'s clearContents()',
+        'set typeList to {current application\'s NSPasteboardTypeTIFF, current application\'s NSPasteboardTypePNG}',
+        'set declared to pb\'s declareTypes:typeList owner:(missing value)',
+        'if (declared as integer) is 0 then error "type declaration failed"',
+        'if not ((pb\'s setData:tiffData forType:(current application\'s NSPasteboardTypeTIFF)) as boolean) then error "TIFF write failed"',
+        'return "seeded"',
+      ].join('\n')), 'seeded')
+    } else {
+      assert.equal(runOsa([
+        'use framework "AppKit"',
+        `set pb to current application's NSPasteboard's pasteboardWithName:"${name}"`,
+        'set symbolImage to current application\'s NSImage\'s imageWithSystemSymbolName:"photo" accessibilityDescription:"probe"',
+        'if symbolImage is missing value then error "symbol unavailable"',
+        'set tiffData to symbolImage\'s TIFFRepresentation()',
+        'if tiffData is missing value then error "TIFF generation failed"',
+        'pb\'s clearContents()',
+        'set typeList to {current application\'s NSPasteboardTypeTIFF, current application\'s NSPasteboardTypePNG}',
+        'set declared to pb\'s declareTypes:typeList owner:(missing value)',
+        'if (declared as integer) is 0 then error "type declaration failed"',
+        'if not ((pb\'s setData:tiffData forType:(current application\'s NSPasteboardTypeTIFF)) as boolean) then error "TIFF write failed"',
+        'set pngString to current application\'s NSString\'s stringWithString:"not a png"',
+        'set pngData to pngString\'s dataUsingEncoding:(current application\'s NSUTF8StringEncoding)',
+        'if not ((pb\'s setData:pngData forType:(current application\'s NSPasteboardTypePNG)) as boolean) then error "PNG write failed"',
+        'return "seeded"',
+      ].join('\n')), 'seeded')
+    }
+    const output = join(root, `${label}.png`)
+    assert.equal(runOsa(namedProbe(probe, name, output)), 'ok')
+    const bytes = readFileSync(output)
+    assert.ok(bytes.length > 8)
+    assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+  }
+})
+
+test.skipIf(process.platform !== 'darwin')('native macOS probe rejects a corrupt PNG when no usable TIFF exists', async () => {
+  const probe = await capturedMacosProbe()
+  const name = `dsh-test-${process.pid}-${randomUUID()}`
+  assert.equal(runOsa([
+    'use framework "AppKit"',
+    `set pb to current application's NSPasteboard's pasteboardWithName:"${name}"`,
+    'set pngString to current application\'s NSString\'s stringWithString:"not a png"',
+    'set pngData to pngString\'s dataUsingEncoding:(current application\'s NSUTF8StringEncoding)',
+    'pb\'s clearContents()',
+    'if not ((pb\'s setData:pngData forType:(current application\'s NSPasteboardTypePNG)) as boolean) then error "PNG write failed"',
+    'return "seeded"',
+  ].join('\n')), 'seeded')
+  assert.equal(runOsa(namedProbe(probe, name)), 'invalid-image')
+})
+
+test.skipIf(process.platform !== 'darwin')('native macOS probe identifies unsupported image types and declared empty data', async () => {
+  const probe = await capturedMacosProbe()
+  const unsupportedName = `dsh-test-${process.pid}-${randomUUID()}`
+  assert.equal(runOsa([
+    'use framework "AppKit"',
+    `set pb to current application's NSPasteboard's pasteboardWithName:"${unsupportedName}"`,
+    'set svgString to current application\'s NSString\'s stringWithString:"<svg/>"',
+    'set svgData to svgString\'s dataUsingEncoding:(current application\'s NSUTF8StringEncoding)',
+    'pb\'s clearContents()',
+    'if not ((pb\'s setData:svgData forType:"public.svg-image") as boolean) then error "SVG write failed"',
+    'return "seeded"',
+  ].join('\n')), 'seeded')
+  assert.equal(runOsa(namedProbe(probe, unsupportedName)), 'unsupported-image')
+
+  const emptyName = `dsh-test-${process.pid}-${randomUUID()}`
+  assert.equal(runOsa([
+    'use framework "AppKit"',
+    `set pb to current application's NSPasteboard's pasteboardWithName:"${emptyName}"`,
+    'set emptyString to current application\'s NSString\'s stringWithString:""',
+    'set emptyData to emptyString\'s dataUsingEncoding:(current application\'s NSUTF8StringEncoding)',
+    'pb\'s clearContents()',
+    'if not ((pb\'s setData:emptyData forType:(current application\'s NSPasteboardTypeTIFF)) as boolean) then error "empty TIFF write failed"',
+    'return "seeded"',
+  ].join('\n')), 'seeded')
+  assert.equal(runOsa(namedProbe(probe, emptyName)), 'no-image-data')
 })

@@ -337,7 +337,7 @@ test('a plain text clipboard result inserts at the live cursor without auto-subm
   assert.deepEqual(h.seat.current.inserts, ['PASTED'], 'exactly one editor insert, no submit')
 })
 
-test('an unsupported or empty clipboard result leaves the draft untouched and reports no spurious error', async () => {
+test('an unavailable reader stays silent while an empty clipboard reports only that no image exists', async () => {
   const h = harness()
   const unsupported = h.scriptProbe()
   const empty = h.scriptProbe()
@@ -350,7 +350,7 @@ test('an unsupported or empty clipboard result leaves the draft untouched and re
   assert.deepEqual(h.started, [0, 1], 'both intents were accepted and probed once each')
   assert.equal(h.seat.current.getDraft(), '')
   assert.deepEqual(h.seat.current.inserts, [])
-  assert.deepEqual(h.seat.current.notices, [])
+  assert.deepEqual(h.seat.current.notices, [{ text: 'No image on the clipboard.', kind: 'info' }])
   assert.equal(h.store.size(), 0)
 })
 
@@ -652,4 +652,28 @@ test('a macOS confirmed-image write failure is classified by the REAL reader and
   }], 'the macOS write failure reaches the captured composer exactly once')
   assert.equal(h.store.size(), 0, 'no image draft is staged')
   assert.equal(h.composer.getDraft(), '', 'the editor is untouched')
+})
+
+test('macOS format, corrupt-data, and empty-image failures reach the composer as distinct error notices', async () => {
+  const cases = [
+    ['unsupported-image', 'Clipboard image format is unsupported. Supported on macOS: PNG, TIFF.'],
+    ['invalid-image', 'Clipboard image data is invalid or could not be decoded.'],
+    ['no-image-data', 'Clipboard advertised an image but no image data could be read.'],
+  ] as const
+  for (const [outcome, message] of cases) {
+    const h = harness({
+      probeImplementation: () => readClipboardImage(
+        (async () => ({ stdout: Buffer.from(outcome), stderr: Buffer.alloc(0), code: 0 })) as unknown as RunCommand,
+        { platform: 'darwin', env: {}, exists: () => true },
+      ),
+    })
+    h.paste()
+    await h.drained()
+
+    assert.deepEqual(h.started, [0], `${outcome}: the clipboard is probed once`)
+    assert.deepEqual(h.composer.notices, [{ text: message, kind: 'error' }], `${outcome}: one specific error, no no-image info`)
+    assert.equal(h.store.size(), 0, `${outcome}: no image draft is staged`)
+    assert.equal(h.composer.getDraft(), '', `${outcome}: no placeholder is inserted`)
+    assert.deepEqual(h.composer.inserts, [], `${outcome}: the editor is untouched`)
+  }
 })

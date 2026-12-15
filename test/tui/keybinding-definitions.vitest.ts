@@ -6,11 +6,12 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { APP_KEYBINDINGS, NON_CONFIGURABLE_ACTIONS, PROTECTED_HOST_ACTIONS, VIEWER_BLOCKED_PARENT_ACTIONS } from '../../src/tui/keybindings/definitions.ts'
+import { APP_KEYBINDINGS, NON_CONFIGURABLE_ACTIONS, PROTECTED_HOST_ACTIONS, VIEWER_BLOCKED_PARENT_ACTIONS, clipboardPasteKeyIds, matchesClipboardPasteChord } from '../../src/tui/keybindings/definitions.ts'
 import { componentKeymap } from '../../src/tui/keybindings/component-keymap.ts'
 import { isValidKeyId } from '../../src/tui/keybindings/config.ts'
 import { scopesOverlap } from '../../src/tui/keybindings/conflicts.ts'
 import type { AppKeybindingId } from '../../src/tui/keybindings/types.ts'
+import { RESERVED_HOST_KEYS } from '../../src/extension/internal/keybinding-registry.ts'
 
 test('each action definition carries its declared identity', () => {
   for (const [id, definition] of Object.entries(APP_KEYBINDINGS)) {
@@ -64,12 +65,43 @@ test('documented default Host gestures and fixed component keys remain stable', 
   assert.deepEqual(defaults('app.transcript.toggleThinking'), ['alt+t'])
   assert.deepEqual(defaults('app.transcript.toggleFullscreen'), [])
   assert.deepEqual(defaults('app.editor.external'), ['ctrl+g'])
-  assert.deepEqual(defaults('app.clipboard.pasteMedia'), ['ctrl+v'])
+  assert.deepEqual(defaults('app.clipboard.pasteMedia'), process.platform === 'darwin' ? ['ctrl+v', 'super+v'] : ['ctrl+v'])
   assert.deepEqual(defaults('app.permission.cycle'), ['shift+tab'])
   assert.deepEqual(defaults('app.todo.toggle'), ['ctrl+t'])
   assert.deepEqual(defaults('app.tasks.open'), [])
   assert.deepEqual(defaults('app.history.search'), ['ctrl+r'])
   assert.deepEqual(defaults('app.shell.dismissSettled'), ['alt+k'])
+})
+
+test('platform clipboard image paste defaults are reserved from plugin claims', () => {
+  const clipboardKeys = RESERVED_HOST_KEYS.filter(key => key.key === 'v'
+    && !key.alt && !key.shift && (key.ctrl || key.super))
+  if (process.platform === 'darwin') {
+    assert.deepEqual(clipboardKeys, [
+      { key: 'v', ctrl: true, alt: false, shift: false, super: false },
+      { key: 'v', ctrl: false, alt: false, shift: false, super: true },
+    ])
+  } else {
+    assert.deepEqual(clipboardKeys, [{ key: 'v', ctrl: true, alt: false, shift: false, super: false }])
+  }
+})
+
+test('clipboard paste chords share one platform policy across host and TSP inputs', () => {
+  assert.deepEqual(clipboardPasteKeyIds('darwin'), ['ctrl+v', 'super+v'])
+  assert.deepEqual(clipboardPasteKeyIds('linux'), ['ctrl+v'])
+  assert.deepEqual(clipboardPasteKeyIds('win32'), ['ctrl+v'])
+  const ctrlV = { key: 'v', ctrl: true, alt: false, shift: false, super: false }
+  const superV = { key: 'v', ctrl: false, alt: false, shift: false, super: true }
+  assert.equal(matchesClipboardPasteChord(ctrlV, 'darwin'), true)
+  assert.equal(matchesClipboardPasteChord(ctrlV, 'linux'), true)
+  assert.equal(matchesClipboardPasteChord(ctrlV, 'win32'), true)
+  assert.equal(matchesClipboardPasteChord(superV, 'darwin'), true)
+  assert.equal(matchesClipboardPasteChord(superV, 'linux'), false)
+  assert.equal(matchesClipboardPasteChord(superV, 'win32'), false)
+  assert.equal(matchesClipboardPasteChord({ ...superV, ctrl: true }, 'darwin'), false)
+  assert.equal(matchesClipboardPasteChord({ ...superV, alt: true }, 'darwin'), false)
+  assert.equal(matchesClipboardPasteChord({ ...superV, shift: true }, 'darwin'), false)
+  assert.equal(matchesClipboardPasteChord({ ...ctrlV, key: 'p' }, 'darwin'), false)
 })
 
 test('no accidental duplicate overlapping defaults within the host keymap', () => {

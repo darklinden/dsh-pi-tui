@@ -83,7 +83,7 @@ Attachment completion and intake are Client-local:
   user removes the file-bearing occurrence through `/queue` and recalls again.
   This is a shared semantic boundary, not a transport capability difference and
   not a claim of full file parity.
-- The attachment intake and the Ctrl+V paste intent share ONE active composer
+- The attachment intake and the paste-media clipboard intent share ONE active composer
   and the existing draft stores; there is no second draft copy. `/attach` and
   `/image` read the current draft and insert the canonical placeholder through
   the mounted composer of the active renderer, and announce success only AFTER
@@ -103,26 +103,32 @@ Attachment completion and intake are Client-local:
   are queued as ONE per-surface FIFO of accepted triggers: each accepted trigger
   probes the OS clipboard at most once, a later trigger's probe starts only
   after the previous one settled (read + commit or failure), and a failed intent
-  never blocks the following one. Paste text inserts at the live caret and never
-  submits; an empty or unsupported clipboard is not an error, and an
+  never blocks the following one. The paste-media shortcut is Ctrl+V on every
+  platform and additionally Super+V on macOS. An empty bracketed paste in the
+  ordinary prompt forwards the same clipboard intent rather than inserting
+  text, under the same modal, viewer, shell-mode, completion, held-composer and
+  hydration fences. Paste text inserts at the live caret and never submits;
+  an empty clipboard reports an informational notice, an unavailable reader is
+  silent, and invalid or unsupported image representations are errors. An
   unreferenced-draft prune runs against the live draft before a new image is
   staged. The platform probe, deployment image policy, Host attachment
   admission and Direct/Remote submission paths stay their own authorities.
-- A REAL terminal bracketed paste whose complete body is one absolute image file
-  path plus the terminal's single trailing ASCII space is a THIRD intake source,
-  distinct from `/attach`/`/image` and from the Ctrl+V OS-clipboard probe: the
-  pasted path first appears as ordinary editable text, the asynchronous read
-  stages the image in the SAME draft store, and the ONE proven paste span (never
-  an `indexOf` match) is replaced with the canonical placeholder through one
-  real undoable edit. The candidate grammar is strict — absolute POSIX, no
-  control characters, one trailing space, a case-insensitive
+- A NON-EMPTY real terminal bracketed paste whose complete body is one absolute
+  image file path plus the terminal's single trailing ASCII space is a THIRD
+  intake source, distinct from `/attach`/`/image` and from the paste-media
+  OS-clipboard probe: the pasted path first appears as ordinary editable text,
+  the asynchronous read stages the image in the SAME draft store, and the ONE
+  proven paste span (never an `indexOf` match) is replaced with the canonical
+  placeholder through one real undoable edit. The candidate grammar is strict —
+  absolute POSIX, no control characters, one trailing space, a case-insensitive
   png/jpg/jpeg/webp/gif extension — while the file content remains the MIME,
   size and dimension authority. Until the read settles, every submit/queue/steer
   path refuses BEFORE clearing the draft or its Undo history and asks for a
   retry; a failed read keeps the path text and reports the basename. Only the
   default host composer and the TSP composer claim it: plugin replacement
-  editors and shell-mode pastes keep their raw paste semantics, and a non-image
-  paste is inert.
+  editors and shell-mode pastes keep their raw paste semantics, and a non-empty
+  non-image paste is inert. An EMPTY bracketed body is never a path candidate;
+  in the ordinary prompt it follows the clipboard-intent fallback above.
 - The attachment marker is always `🖼️ ` (U+1F5BC + U+FE0F + space), so its
   visible width is three cells; a font without an emoji face may show a gap
   (accepted).
